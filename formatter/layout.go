@@ -794,7 +794,7 @@ func (f *printer) layoutLine() {
 			sep:   sep,
 			typ:   t.Type,
 			nl:    i > 0 && f.keptBreak(s.tok),
-			level: opLevel(t.Type, f.afterOperandAt(s.tok)),
+			level: opLevel(t.Type, f.roleAt(s.tok).role == roleBinary),
 		}
 		prevEnd = s.end
 	}

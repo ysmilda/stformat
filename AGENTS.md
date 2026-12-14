@@ -90,6 +90,8 @@ Formatting is a single token pass (`formatter.go`, no AST) that writes each stat
 
 The token pass also tracks the block and bracket stack: `Format`/`FormatWith` return a `*SyntaxError` (with a line) for structure that does not close, except a POU left open (TwinCAT stores declarations without `END_`) and files with `stformat:off` regions. `NAMESPACE`, `CONFIGURATION`, `RESOURCE`, `STEP`, `TRANSITION`, `GET` and `SET` stay identifiers in the lexer; `findOpeners` makes them block openers only at a statement start with their `END_` keyword further on.
 
+Decisions about what a token is that the lexer cannot make (block-opening identifiers, `+`/`-` as sign or binary operator, the shape of a CASE label or a jump label's `:`) are taken once, before the pass, by `annotate` in `formatter/annotate.go`, from tokens alone; the pass and the layout read them through `roleAt`. Where a decision also depends on the open block (a case label counts only directly inside a CASE, a jump label not in a VAR/TYPE/STRUCT), the printer adds that check from its block stack. Add new token-role heuristics there, with a case in `annotate_test.go`.
+
 ## Golden tests
 
 Tests in `handlers/golden_test.go` compare formatter output against `.golden.*` files. After changing formatting logic, regenerate:
