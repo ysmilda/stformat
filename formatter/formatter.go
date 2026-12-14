@@ -1185,6 +1185,9 @@ func (f *printer) emitToken() {
 		lexer.TokenInternal, lexer.TokenPrivate, lexer.TokenProtected, lexer.TokenPublic,
 		lexer.TokenThis, lexer.TokenSuper,
 		lexer.TokenReadOnly, lexer.TokenReadWrite, lexer.TokenParams:
+		if f.missingSemicolonAt(f.pos) {
+			f.startOwnLine()
+		}
 		f.space()
 		f.attach(lit)
 		f.advance()
@@ -1596,6 +1599,58 @@ func (f *printer) startsWithNewStatement() bool {
 	}
 	// Any END_* keyword also ends at least one statement.
 	if lexer.IsBlockEnd(f.prevType()) {
+		return true
+	}
+	return f.missingSemicolonAt(f.pos)
+}
+
+// missingSemicolonAt reports whether the token at index i starts a new
+// statement whose predecessor lacks its ';'. Two operands never stand side by
+// side inside one statement (a := 1 b, x : INT y), so when the source breaks
+// the line between them, the break is taken as the end of the statement.
+// Without this, a forgotten ';' joins the next line onto the statement before
+// it, which makes that line look deleted and lets the error spread down the
+// file. Tokens inside an open bracket are left alone: a missing ',' or ')'
+// is a different mistake, and the line break means nothing there.
+//
+// The rule only moves a token to the line the source already put it on, so it
+// is used for line breaks alone. Deciding anything else with it (a jump label
+// after a forgotten ';') would not be idempotent: a break the formatter adds
+// itself, such as the one after a POU header, would change that decision when
+// the output is formatted again.
+func (f *printer) missingSemicolonAt(i int) bool {
+	if i <= 0 || i >= len(f.tokens) || len(f.brackets) > 0 {
+		return false
+	}
+	prev, tok := f.tokens[i-1], f.tokens[i]
+	if !startsOperand(tok.Type) || !endsOperand(prev.Type) {
+		return false
+	}
+	end := prev.Offset + len(prev.Literal)
+	return end <= tok.Offset && strings.Contains(f.source[end:tok.Offset], "\n")
+}
+
+// endsOperand reports whether a token of type t can end an operand or a
+// complete statement: what can not be followed by another operand within the
+// same statement. It is endsValue plus the tokens that end a statement without
+// a value: EXIT, CONTINUE, RETURN and the type that ends a declaration
+// (x : INT).
+func endsOperand(t lexer.TokenType) bool {
+	switch t {
+	case lexer.TokenExit, lexer.TokenContinue, lexer.TokenReturn:
+		return true
+	}
+	return endsValue(t) || lexer.IsScalarTypeToken(t)
+}
+
+// startsOperand reports whether a token of type t can only begin an operand:
+// an identifier or a literal. '(' and '[' are left out, since they continue
+// the operand before them as a call or an index.
+func startsOperand(t lexer.TokenType) bool {
+	switch t {
+	case lexer.TokenIdent, lexer.TokenNumber, lexer.TokenBasedNumber, lexer.TokenString,
+		lexer.TokenTimeLiteral, lexer.TokenTypedLiteral, lexer.TokenAddress,
+		lexer.TokenTrue, lexer.TokenFalse, lexer.TokenThis, lexer.TokenSuper:
 		return true
 	}
 	return false

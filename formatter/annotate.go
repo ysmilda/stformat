@@ -120,7 +120,9 @@ func markLabelColons(toks []lexer.Token, ann []annotation) {
 }
 
 // endsValue reports whether a token of type t ends an operand, so that a '+'
-// or '-' after it is binary.
+// or '-' after it is binary. It differs from endsOperand, which also answers
+// whether a statement can end: there a scalar type (x : INT) or EXIT counts,
+// while here INT - 1 has no value before the '-', so the '-' stays a sign.
 func endsValue(t lexer.TokenType) bool {
 	switch t {
 	case lexer.TokenIdent, lexer.TokenNumber, lexer.TokenBasedNumber, lexer.TokenString,

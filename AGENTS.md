@@ -88,6 +88,8 @@ Entry point is `main.go`: `run(args, stdin, stdout, stderr)` executes the Cobra 
 
 Formatting is a single token pass (`formatter.go`, no AST) that writes each statement on one line and records which token each piece of the line is. When a line ends, `layout.go` lays it out from those tokens: bracketed lists and operator chains break when the line is over 120 columns (tab = 4) or when the source broke them at one of their break points. The rules, and the policy for user line breaks, are in the comment at the top of `layout.go`. No pass re-reads the output text, so strings, comments, pragmas and ignored regions never need special-casing.
 
+A statement normally ends at `;`, but a source line break between two operands (`a := 1⏎b := 2`, `x : INT⏎y : BOOL`) also ends it (`missingSemicolonAt`): two operands never stand side by side in one statement, so a forgotten `;` keeps its line instead of the next line being joined onto it. Inside an open bracket the rule does not apply. `handlers/testdata/missing_semicolon.*` covers it. Unlike the token roles below, this rule reads source line breaks, so it lives in the printer (`formatter.go`), not in `annotate`, and only ever decides a line break: using it for anything else (a jump label after a forgotten `;`) would not be idempotent, because a break the formatter adds itself would change the decision on the next run.
+
 The token pass also tracks the block and bracket stack: `Format`/`FormatWith` return a `*SyntaxError` (with a line) for structure that does not close, except a POU left open (TwinCAT stores declarations without `END_`) and files with `stformat:off` regions. `NAMESPACE`, `CONFIGURATION`, `RESOURCE`, `STEP`, `TRANSITION`, `GET` and `SET` stay identifiers in the lexer; `findOpeners` makes them block openers only at a statement start with their `END_` keyword further on.
 
 Decisions about what a token is that the lexer cannot make (block-opening identifiers, `+`/`-` as sign or binary operator, the shape of a CASE label or a jump label's `:`) are taken once, before the pass, by `annotate` in `formatter/annotate.go`, from tokens alone; the pass and the layout read them through `roleAt`. Where a decision also depends on the open block (a case label counts only directly inside a CASE, a jump label not in a VAR/TYPE/STRUCT), the printer adds that check from its block stack. Outside any block `name :` is a declaration (a GVL, or a POU header without VAR), unless the caller sets `formatter.Options{Body: true}`: the XML handler does so for `<ST>` sections, which hold statements without their header, so labels there stay labels. Add new token-role heuristics there, with a case in `annotate_test.go`.
@@ -127,7 +129,7 @@ replayed by every plain `go test` run; commit them with the fix.
 ## Toolchain versions
 
 - Go: see `go.mod` (currently 1.26.5)
-- golangci-lint v2.13.2 (run via `go run`, not installed locally)
+- golangci-lint v2.14 (`GOLANGCI_VERSION` in `Taskfile.yml`, run via `go run`, not installed locally; `ci.yml` pins the same version)
 - goreleaser v2.18.1 (for releases, also via `go run`)
 - Linter config: `.golangci.yml` — uses golangci-lint v2 config format (`version: "2"`)
 
