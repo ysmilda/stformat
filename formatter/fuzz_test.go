@@ -54,6 +54,15 @@ func FuzzFormat(f *testing.F) {
 		if formatted, err := Format(src); err == nil && formatted != out {
 			t.Fatalf("Format differs from the layout\ninput: %q\nFormat: %q\nlayout: %q", src, formatted, out)
 		}
+		// The same holds when src is read as a body (Options.Body), where
+		// jump labels outside any block are laid out as labels.
+		body := bodyLayout(src)
+		if err := Verify(src, body); err != nil {
+			t.Fatalf("body: %v\ninput:  %q\noutput: %q", err, src, body)
+		}
+		if again := bodyLayout(body); again != body {
+			t.Fatalf("body not idempotent\ninput: %q\nonce:  %q\ntwice: %q", src, body, again)
+		}
 	})
 }
 
@@ -61,4 +70,11 @@ func FuzzFormat(f *testing.F) {
 // formed: Format without the structure check and the verification.
 func layout(src string) string {
 	return newPrinter(src, LineEnding(src)).run()
+}
+
+// bodyLayout is layout with src read as a body, as Options.Body does.
+func bodyLayout(src string) string {
+	f := newPrinter(src, LineEnding(src))
+	f.body = true
+	return f.run()
 }

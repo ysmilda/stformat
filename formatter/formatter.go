@@ -85,6 +85,9 @@ type printer struct {
 	brackets []openBracket
 	// ann says, for each token, what annotate decided it is.
 	ann []annotation
+	// body is set when the source is the statements of a POU without its
+	// header; see Options.Body.
+	body bool
 	// checked is set when the structure is checked: not for a file with
 	// ignored regions, whose tokens are partly skipped. err holds the first
 	// problem found.
@@ -166,7 +169,7 @@ func newPrinter(source, ending string) *printer {
 // same tokens as the source, which Verify describes. A file with ignored
 // regions is not checked for structure, since part of it is never read.
 func Format(source string) (string, error) {
-	return format(source, LineEnding(source))
+	return format(source, LineEnding(source), false)
 }
 
 // FormatWith is Format writing every line break as ending. Use it when the
@@ -174,14 +177,35 @@ func Format(source string) (string, error) {
 // as the rest of an XML file whose CDATA section holds the code. An ending
 // other than "\r\n" or "\n" falls back to the one found in source.
 func FormatWith(source, ending string) (string, error) {
+	return Options{Ending: ending}.Format(source)
+}
+
+// Options are the settings Options.Format formats with. The zero value
+// formats as Format does.
+type Options struct {
+	// Ending is the line ending to write, "\r\n" or "\n". Anything else keeps
+	// the one found in the source.
+	Ending string
+	// Body says the source is the statements of a POU without its header,
+	// such as the <ST> part of a TwinCAT object. A jump label (lbl: x := 1;)
+	// is then recognised outside any block too. Without it, `name :` outside
+	// a block is taken as a declaration, as in a declaration list held
+	// without VAR, since from the tokens alone the two look the same.
+	Body bool
+}
+
+// Format formats source with the options.
+func (o Options) Format(source string) (string, error) {
+	ending := o.Ending
 	if ending != "\r\n" && ending != "\n" {
 		ending = LineEnding(source)
 	}
-	return format(source, ending)
+	return format(source, ending, o.Body)
 }
 
-func format(source, ending string) (string, error) {
+func format(source, ending string, body bool) (string, error) {
 	f := newPrinter(source, ending)
+	f.body = body
 	out := f.run()
 	if f.ignoreAll {
 		return out, nil
@@ -1479,13 +1503,15 @@ func (f *printer) handleColon() {
 
 // isLabel reports whether the ':' at the current position ends a jump label
 // (`lbl: x := 1;`): annotate found it after a lone identifier at the start of
-// a statement, inside a POU body, where a declaration cannot stand.
+// a statement, inside a POU body, where a declaration cannot stand. Outside
+// any block that holds only for a source known to be a body (Options.Body):
+// elsewhere `name :` there is a declaration held without VAR.
 func (f *printer) isLabel() bool {
 	switch f.top() {
 	case bVar, bType, bStruct:
 		return false
 	}
-	if len(f.blocks) == 0 {
+	if len(f.blocks) == 0 && !f.body {
 		return false
 	}
 	return f.roleAt(f.pos).role == roleLabelColon

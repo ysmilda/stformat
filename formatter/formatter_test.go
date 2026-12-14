@@ -653,6 +653,73 @@ func TestFormatWith(t *testing.T) {
 	}
 }
 
+// TestFormatBody checks Options.Body: in a body held without its POU header,
+// such as the <ST> part of a TwinCAT object, `name :` at a statement start is
+// a jump label even outside any block. Declaration sections keep their
+// spacing, and a source that is not a body (Body false) keeps `name :` as a
+// declaration.
+func TestFormatBody(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		in       string
+		body     string
+		declared string
+	}{
+		{
+			name:     "label at start of input",
+			in:       "lbl :x:=1;",
+			body:     "lbl: x := 1;\n",
+			declared: "lbl : x := 1;\n",
+		},
+		{
+			name:     "label after a statement",
+			in:       "x:=1;\nnext :y:=3;",
+			body:     "x := 1;\nnext: y := 3;\n",
+			declared: "x := 1;\nnext : y := 3;\n",
+		},
+		{
+			name:     "label after a comment",
+			in:       "(* c *)\nlbl :x:=1;",
+			body:     "(* c *)\nlbl: x := 1;\n",
+			declared: "(* c *)\nlbl : x := 1;\n",
+		},
+		{
+			name:     "label after a block",
+			in:       "IF a THEN x:=1; END_IF\nlbl :x:=2;",
+			body:     "IF a THEN\n\tx := 1;\nEND_IF\n\nlbl: x := 2;\n",
+			declared: "IF a THEN\n\tx := 1;\nEND_IF\n\nlbl : x := 2;\n",
+		},
+		{
+			name:     "declaration in VAR stays a declaration",
+			in:       "VAR x:INT; END_VAR",
+			body:     "VAR\n\tx : INT;\nEND_VAR\n",
+			declared: "VAR\n\tx : INT;\nEND_VAR\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, mode := range []struct {
+				body bool
+				want string
+			}{{true, tc.body}, {false, tc.declared}} {
+				opts := Options{Body: mode.body}
+				got, err := opts.Format(tc.in)
+				if err != nil {
+					t.Fatalf("Body=%v: %v", mode.body, err)
+				}
+				if got != mode.want {
+					t.Errorf("Body=%v\n got: %q\nwant: %q", mode.body, got, mode.want)
+				}
+				if again, err := opts.Format(got); err != nil || again != got {
+					t.Errorf("Body=%v not idempotent: %q, %v", mode.body, again, err)
+				}
+			}
+		})
+	}
+}
+
 func TestNormalizeComment(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -700,6 +767,18 @@ func TestFormatFixes(t *testing.T) {
 		in   string
 		want string
 	}{
+		{
+			// Outside any block `name :` is a declaration held without VAR,
+			// unless Options.Body says the source is a body (TestFormatBody).
+			name: "declarations outside any block",
+			in:   "x:INT;\n{attribute 'a'}\ny :BOOL;\n(* c *)\nz: INT;",
+			want: "x : INT;\n{attribute 'a'}\ny : BOOL;\n(* c *)\nz : INT;\n",
+		},
+		{
+			name: "declaration right after a header is no jump label",
+			in:   "PROGRAM P\nx : INT;\nEND_PROGRAM",
+			want: "PROGRAM P\nx : INT;\nEND_PROGRAM\n",
+		},
 		{
 			name: "short date literals",
 			in:   "d:=D#2020-01-01; e:=ld#2020-01-01;",

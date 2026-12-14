@@ -32,6 +32,9 @@ type Block struct {
 	// start and end delimit the bytes Format replaces to rewrite the block:
 	// for XML the whole <![CDATA[...]]> section.
 	start, end int
+	// body is set for an XML <ST> block: the statements of a POU, held
+	// without the header that its <Declaration> block has.
+	body bool
 }
 
 // Registry holds all registered handlers.
