@@ -128,6 +128,27 @@ func TestXMLLineEnding(t *testing.T) {
 	}
 }
 
+// TestXMLBodyLabels checks that `name :` at a statement start is a jump label
+// in an <ST> section, which holds a body without its POU header, and a
+// declaration in a <Declaration> section, even one without a VAR block.
+func TestXMLBodyLabels(t *testing.T) {
+	t.Parallel()
+	in := "<?xml version=\"1.0\"?>\n<TcPlcObject>\n  <POU Name=\"P\" Id=\"{1}\">\n" +
+		"    <Declaration><![CDATA[PROGRAM P\nx :INT;\n]]></Declaration>\n" +
+		"    <Implementation>\n      <ST><![CDATA[lbl :x:=1;\nJMP lbl;\n]]></ST>\n    </Implementation>\n" +
+		"  </POU>\n</TcPlcObject>\n"
+	out, err := (&XMLHandler{}).Format([]byte(in))
+	if err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+	got := string(out)
+	for _, want := range []string{"[CDATA[\nPROGRAM P\nx : INT;\n]]", "[CDATA[\nlbl: x := 1;\nJMP lbl;\n]]"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+}
+
 // TestLooksLikeST checks that prose in a CDATA section is not mistaken for ST.
 // It used to be, because the guard accepted any text with two or more words,
 // and keywords in the prose were then uppercased.

@@ -48,7 +48,7 @@ func (h *XMLHandler) Format(contents []byte) ([]byte, error) {
 		if !strings.Contains(raw, "\n") {
 			ending = formatter.LineEnding(string(contents))
 		}
-		formatted, err := formatter.FormatWith(inner, ending)
+		formatted, err := formatter.Options{Ending: ending, Body: b.body}.Format(inner)
 		if err != nil {
 			return nil, inFile(err, contents, b.Offset+strings.Index(raw, inner))
 		}
@@ -106,6 +106,7 @@ func (h *XMLHandler) Blocks(contents []byte) ([]Block, error) {
 						Offset: int(tokStart) + len("<![CDATA["),
 						start:  int(tokStart),
 						end:    int(tokEnd),
+						body:   stack[len(stack)-1] == "ST",
 					})
 				}
 			}

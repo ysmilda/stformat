@@ -10,7 +10,7 @@ import (
 )
 
 // blockKind identifies the type of a block on the indentation stack.
-type blockKind int
+type blockKind uint8
 
 const (
 	bPOU blockKind = iota
@@ -83,9 +83,11 @@ type printer struct {
 	blockAt []int
 	// brackets holds the open '(' and '[' with their source offsets.
 	brackets []openBracket
-	// openers maps the index of an identifier that opens a block (NAMESPACE,
-	// STEP, GET, ...) to that block; see findOpeners.
-	openers map[int]blockKind
+	// ann says, for each token, what annotate decided it is.
+	ann []annotation
+	// body is set when the source is the statements of a POU without its
+	// header; see Options.Body.
+	body bool
 	// checked is set when the structure is checked: not for a file with
 	// ignored regions, whose tokens are partly skipped. err holds the first
 	// problem found.
@@ -151,7 +153,7 @@ func newPrinter(source, ending string) *printer {
 	if all, runs := scanDirectives(f.tokens); !all {
 		f.runs = runs
 		f.checked = len(runs) == 0
-		f.openers = findOpeners(f.tokens)
+		f.ann = annotate(f.tokens)
 	} else {
 		// A file-level "stformat:ignore" leaves the file byte-for-byte alone.
 		f.ignoreAll = true
@@ -167,7 +169,7 @@ func newPrinter(source, ending string) *printer {
 // same tokens as the source, which Verify describes. A file with ignored
 // regions is not checked for structure, since part of it is never read.
 func Format(source string) (string, error) {
-	return format(source, LineEnding(source))
+	return format(source, LineEnding(source), false)
 }
 
 // FormatWith is Format writing every line break as ending. Use it when the
@@ -175,14 +177,35 @@ func Format(source string) (string, error) {
 // as the rest of an XML file whose CDATA section holds the code. An ending
 // other than "\r\n" or "\n" falls back to the one found in source.
 func FormatWith(source, ending string) (string, error) {
+	return Options{Ending: ending}.Format(source)
+}
+
+// Options are the settings Options.Format formats with. The zero value
+// formats as Format does.
+type Options struct {
+	// Ending is the line ending to write, "\r\n" or "\n". Anything else keeps
+	// the one found in the source.
+	Ending string
+	// Body says the source is the statements of a POU without its header,
+	// such as the <ST> part of a TwinCAT object. A jump label (lbl: x := 1;)
+	// is then recognised outside any block too. Without it, `name :` outside
+	// a block is taken as a declaration, as in a declaration list held
+	// without VAR, since from the tokens alone the two look the same.
+	Body bool
+}
+
+// Format formats source with the options.
+func (o Options) Format(source string) (string, error) {
+	ending := o.Ending
 	if ending != "\r\n" && ending != "\n" {
 		ending = LineEnding(source)
 	}
-	return format(source, ending)
+	return format(source, ending, o.Body)
 }
 
-func format(source, ending string) (string, error) {
+func format(source, ending string, body bool) (string, error) {
 	f := newPrinter(source, ending)
+	f.body = body
 	out := f.run()
 	if f.ignoreAll {
 		return out, nil
@@ -711,28 +734,12 @@ func (f *printer) prevType() lexer.TokenType {
 	return f.tokens[f.pos-1].Type
 }
 
-// afterOperand reports whether the last token before the current one, comments
-// aside, ends an operand. A '+' or '-' behind one is a binary operator; behind
-// anything else (an operator, '(', ',', ':=', a keyword) it is a sign.
-func (f *printer) afterOperand() bool {
-	return f.afterOperandAt(f.pos)
-}
-
-// afterOperandAt is afterOperand for the token at index at.
-func (f *printer) afterOperandAt(at int) bool {
-	for i := at - 1; i >= 0; i-- {
-		switch f.tokens[i].Type {
-		case lexer.TokenLineComment, lexer.TokenBlockComment, lexer.TokenPragma:
-			continue
-		case lexer.TokenIdent, lexer.TokenNumber, lexer.TokenBasedNumber, lexer.TokenString,
-			lexer.TokenTimeLiteral, lexer.TokenTypedLiteral, lexer.TokenAddress,
-			lexer.TokenTrue, lexer.TokenFalse,
-			lexer.TokenRParen, lexer.TokenRBracket, lexer.TokenCaret:
-			return true
-		}
-		return false
+// roleAt returns the annotation of the token at index i, or none past the end.
+func (f *printer) roleAt(i int) annotation {
+	if i < 0 || i >= len(f.ann) {
+		return annotation{}
 	}
-	return false
+	return f.ann[i]
 }
 
 // isBlank reports whether c is whitespace in the (LF-normalised) source.
@@ -773,8 +780,8 @@ func (f *printer) emitToken() {
 		return
 	}
 
-	if kind, ok := f.openers[f.pos]; ok {
-		f.emitOpener(kind)
+	if a := f.roleAt(f.pos); a.role == roleOpener {
+		f.emitOpener(a.block)
 		return
 	}
 
@@ -1063,7 +1070,7 @@ func (f *printer) emitToken() {
 		f.advance()
 
 	case lexer.TokenPlus, lexer.TokenMinus:
-		unary := !f.afterOperand()
+		unary := f.roleAt(f.pos).role == roleSign
 		f.space()
 		f.attach(lit)
 		if unary {
@@ -1178,6 +1185,9 @@ func (f *printer) emitToken() {
 		lexer.TokenInternal, lexer.TokenPrivate, lexer.TokenProtected, lexer.TokenPublic,
 		lexer.TokenThis, lexer.TokenSuper,
 		lexer.TokenReadOnly, lexer.TokenReadWrite, lexer.TokenParams:
+		if f.missingSemicolonAt(f.pos) {
+			f.startOwnLine()
+		}
 		f.space()
 		f.attach(lit)
 		f.advance()
@@ -1436,8 +1446,7 @@ func (f *printer) opensBlock() bool {
 
 // opensBlockAt reports whether the token at index i opens a block of its own.
 func (f *printer) opensBlockAt(i int) bool {
-	_, ok := f.openers[i]
-	return ok
+	return f.roleAt(i).role == roleOpener
 }
 
 // headerToken reports whether a token can be part of a block opener's header
@@ -1453,148 +1462,6 @@ func headerToken(tt lexer.TokenType) bool {
 		return true
 	}
 	return lexer.KeywordSpelling(tt) == "" || lexer.IsScalarTypeToken(tt)
-}
-
-// contextualOpener is a block opener that the lexer leaves an identifier,
-// because the word is common as a name in PLC code (a Step counter, a Set
-// method). It only opens a block where findOpeners finds it closed.
-type contextualOpener struct {
-	word string          // uppercase spelling
-	end  lexer.TokenType // the keyword that closes the block
-	kind blockKind
-}
-
-var contextualOpeners = []contextualOpener{
-	{"NAMESPACE", lexer.TokenEndNamespace, bNamespace},
-	{"CONFIGURATION", lexer.TokenEndConfiguration, bConfig},
-	{"RESOURCE", lexer.TokenEndResource, bResource},
-	{"STEP", lexer.TokenEndStep, bStep},
-	{"TRANSITION", lexer.TokenEndTransition, bTransition},
-	{"GET", lexer.TokenEndGet, bPOU},
-	{"SET", lexer.TokenEndSet, bPOU},
-}
-
-// closedBy maps a closing keyword to the block it closes, for the blocks that
-// the keyword switch closes through it.
-var closedBy = map[lexer.TokenType]blockKind{
-	lexer.TokenEndNamespace:     bNamespace,
-	lexer.TokenEndConfiguration: bConfig,
-	lexer.TokenEndResource:      bResource,
-	lexer.TokenEndStep:          bStep,
-	lexer.TokenEndTransition:    bTransition,
-}
-
-// lookupOpener returns the contextual opener an identifier is spelled like.
-func lookupOpener(lit string) (contextualOpener, bool) {
-	for _, o := range contextualOpeners {
-		if len(lit) == len(o.word) && strings.EqualFold(lit, o.word) {
-			return o, true
-		}
-	}
-	return contextualOpener{}, false
-}
-
-// findOpeners returns the identifiers that open a block, by token index. Such
-// an identifier is spelled like a contextual opener, starts a statement, is
-// not used as a value (assigned, called, indexed, dereferenced or followed
-// by ';') and is closed by its keyword further on. Openers of one kind nest, so
-// each closing keyword pairs with the nearest open candidate before it.
-func findOpeners(toks []lexer.Token) map[int]blockKind {
-	var openers map[int]blockKind
-	var pending map[lexer.TokenType][]int
-	for i, tok := range toks {
-		if tok.Type == lexer.TokenIdent {
-			o, ok := lookupOpener(tok.Literal)
-			if ok && startsStatement(toks, i) && !usedAsValue(toks, i, o.kind == bTransition) {
-				if pending == nil {
-					pending = make(map[lexer.TokenType][]int)
-				}
-				pending[o.end] = append(pending[o.end], i)
-			}
-			continue
-		}
-		stack := pending[tok.Type]
-		if len(stack) == 0 {
-			continue
-		}
-		at := stack[len(stack)-1]
-		pending[tok.Type] = stack[:len(stack)-1]
-		if openers == nil {
-			openers = make(map[int]blockKind)
-		}
-		o, _ := lookupOpener(toks[at].Literal)
-		openers[at] = o.kind
-	}
-	return openers
-}
-
-// startsStatement reports whether the identifier at index i comes where a
-// statement or declaration starts: at the start of the input or after a ';',
-// THEN, DO, ELSE, REPEAT or END_ keyword, or right after a POU or member
-// header (PROGRAM Chart, then STEP; PROPERTY P : INT, then GET). It looks only
-// at tokens, never at line breaks, so formatting cannot change its answer.
-func startsStatement(toks []lexer.Token, i int) bool {
-	j := i - 1
-	for j >= 0 && lexer.IsComment(toks[j].Type) {
-		j--
-	}
-	if j < 0 {
-		return true
-	}
-	switch tt := toks[j].Type; tt {
-	case lexer.TokenSemicolon, lexer.TokenThen, lexer.TokenDo, lexer.TokenElse, lexer.TokenRepeat:
-		return true
-	default:
-		if lexer.IsBlockEnd(tt) {
-			return true
-		}
-	}
-	// A header: the keyword, modifiers, a name, a return type (a dotted name,
-	// POINTER TO / REFERENCE TO a type, or ARRAY[...] OF a type) and
-	// EXTENDS / IMPLEMENTS lists.
-	for ; j >= 0; j-- {
-		switch toks[j].Type {
-		case lexer.TokenProgram, lexer.TokenFunction, lexer.TokenFunctionBlock, lexer.TokenClass,
-			lexer.TokenInterface, lexer.TokenMethod, lexer.TokenProperty, lexer.TokenAction:
-			return true
-		case lexer.TokenExtends, lexer.TokenImplements,
-			lexer.TokenIdent, lexer.TokenColon, lexer.TokenDot, lexer.TokenComma,
-			lexer.TokenNumber, lexer.TokenDotDot, lexer.TokenLParen, lexer.TokenRParen,
-			lexer.TokenLBracket, lexer.TokenRBracket, lexer.TokenPointer, lexer.TokenReference,
-			lexer.TokenRefTo, lexer.TokenTo, lexer.TokenArray, lexer.TokenOf,
-			lexer.TokenPublic, lexer.TokenPrivate, lexer.TokenProtected, lexer.TokenInternal,
-			lexer.TokenAbstract, lexer.TokenFinal,
-			lexer.TokenLineComment, lexer.TokenBlockComment, lexer.TokenPragma:
-		default:
-			if !lexer.IsScalarTypeToken(toks[j].Type) {
-				return false
-			}
-		}
-	}
-	return false
-}
-
-// usedAsValue reports whether the identifier at index i is used as a variable
-// or called, judging by the token after it. A TRANSITION may be followed by
-// its (PRIORITY := n).
-func usedAsValue(toks []lexer.Token, i int, parenOK bool) bool {
-	for _, t := range toks[i+1:] {
-		switch t.Type {
-		case lexer.TokenLineComment, lexer.TokenBlockComment, lexer.TokenPragma:
-			continue
-		case lexer.TokenLParen:
-			return !parenOK
-		case lexer.TokenAssign, lexer.TokenSAssign, lexer.TokenRAssign, lexer.TokenRefAssign,
-			lexer.TokenOutputBind, lexer.TokenDot, lexer.TokenLBracket, lexer.TokenCaret,
-			lexer.TokenComma, lexer.TokenSemicolon, lexer.TokenColon, lexer.TokenRParen,
-			lexer.TokenEqual, lexer.TokenNotEqual, lexer.TokenLess, lexer.TokenLessEq,
-			lexer.TokenGreater, lexer.TokenGreaterEq, lexer.TokenPlus, lexer.TokenMinus,
-			lexer.TokenStar, lexer.TokenSlash, lexer.TokenAnd, lexer.TokenOr, lexer.TokenXor:
-			return true
-		}
-		return false
-	}
-	return false
 }
 
 // popUntil closes the innermost open block of the given kind, which the
@@ -1638,23 +1505,19 @@ func (f *printer) handleColon() {
 }
 
 // isLabel reports whether the ':' at the current position ends a jump label
-// (`lbl: x := 1;`): it follows a lone identifier at the start of a statement
-// inside a POU body, where a declaration cannot stand.
+// (`lbl: x := 1;`): annotate found it after a lone identifier at the start of
+// a statement, inside a POU body, where a declaration cannot stand. Outside
+// any block that holds only for a source known to be a body (Options.Body):
+// elsewhere `name :` there is a declaration held without VAR.
 func (f *printer) isLabel() bool {
 	switch f.top() {
 	case bVar, bType, bStruct:
 		return false
 	}
-	if len(f.blocks) == 0 || f.pos < 2 || f.tokens[f.pos-1].Type != lexer.TokenIdent {
+	if len(f.blocks) == 0 && !f.body {
 		return false
 	}
-	switch before := f.tokens[f.pos-2].Type; before {
-	case lexer.TokenSemicolon, lexer.TokenThen, lexer.TokenDo, lexer.TokenElse, lexer.TokenRepeat,
-		lexer.TokenLineComment, lexer.TokenBlockComment, lexer.TokenPragma:
-		return true
-	default:
-		return lexer.IsBlockEnd(before)
-	}
+	return f.roleAt(f.pos).role == roleLabelColon
 }
 
 // handleLParen writes '(' without a preceding space in call contexts.
@@ -1688,7 +1551,7 @@ func (f *printer) emitCaseLabel(lit string) bool {
 	if !f.lineStart && !f.pendingNL && !f.startsWithNewStatement() {
 		return false
 	}
-	if !f.looksLikeCaseLabel() {
+	if f.roleAt(f.pos).role != roleCaseLabel {
 		return false
 	}
 	if !f.lineStart {
@@ -1738,25 +1601,57 @@ func (f *printer) startsWithNewStatement() bool {
 	if lexer.IsBlockEnd(f.prevType()) {
 		return true
 	}
-	return false
+	return f.missingSemicolonAt(f.pos)
 }
 
-// looksLikeCaseLabel reports whether tokens from the current position form
-// a CASE label list (constants/ranges ending in ':').
-func (f *printer) looksLikeCaseLabel() bool {
-	i := f.pos
-	for i < len(f.tokens) {
-		t := f.tokens[i]
-		switch t.Type {
-		case lexer.TokenNumber, lexer.TokenBasedNumber, lexer.TokenIdent,
-			lexer.TokenTrue, lexer.TokenFalse, lexer.TokenComma, lexer.TokenDotDot,
-			lexer.TokenDot, lexer.TokenMinus:
-			i++
-		case lexer.TokenColon:
-			return true
-		default:
-			return false
-		}
+// missingSemicolonAt reports whether the token at index i starts a new
+// statement whose predecessor lacks its ';'. Two operands never stand side by
+// side inside one statement (a := 1 b, x : INT y), so when the source breaks
+// the line between them, the break is taken as the end of the statement.
+// Without this, a forgotten ';' joins the next line onto the statement before
+// it, which makes that line look deleted and lets the error spread down the
+// file. Tokens inside an open bracket are left alone: a missing ',' or ')'
+// is a different mistake, and the line break means nothing there.
+//
+// The rule only moves a token to the line the source already put it on, so it
+// is used for line breaks alone. Deciding anything else with it (a jump label
+// after a forgotten ';') would not be idempotent: a break the formatter adds
+// itself, such as the one after a POU header, would change that decision when
+// the output is formatted again.
+func (f *printer) missingSemicolonAt(i int) bool {
+	if i <= 0 || i >= len(f.tokens) || len(f.brackets) > 0 {
+		return false
+	}
+	prev, tok := f.tokens[i-1], f.tokens[i]
+	if !startsOperand(tok.Type) || !endsOperand(prev.Type) {
+		return false
+	}
+	end := prev.Offset + len(prev.Literal)
+	return end <= tok.Offset && strings.Contains(f.source[end:tok.Offset], "\n")
+}
+
+// endsOperand reports whether a token of type t can end an operand or a
+// complete statement: what can not be followed by another operand within the
+// same statement. It is endsValue plus the tokens that end a statement without
+// a value: EXIT, CONTINUE, RETURN and the type that ends a declaration
+// (x : INT).
+func endsOperand(t lexer.TokenType) bool {
+	switch t {
+	case lexer.TokenExit, lexer.TokenContinue, lexer.TokenReturn:
+		return true
+	}
+	return endsValue(t) || lexer.IsScalarTypeToken(t)
+}
+
+// startsOperand reports whether a token of type t can only begin an operand:
+// an identifier or a literal. '(' and '[' are left out, since they continue
+// the operand before them as a call or an index.
+func startsOperand(t lexer.TokenType) bool {
+	switch t {
+	case lexer.TokenIdent, lexer.TokenNumber, lexer.TokenBasedNumber, lexer.TokenString,
+		lexer.TokenTimeLiteral, lexer.TokenTypedLiteral, lexer.TokenAddress,
+		lexer.TokenTrue, lexer.TokenFalse, lexer.TokenThis, lexer.TokenSuper:
+		return true
 	}
 	return false
 }
