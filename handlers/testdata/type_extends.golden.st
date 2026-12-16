@@ -1,0 +1,17 @@
+TYPE RPCARG_TileFiducial EXTENDS RPCARG_HalconCall :
+	STRUCT
+		arguments : CMDIN_HalconTileFiducial;
+	END_STRUCT
+END_TYPE
+
+TYPE ST_Child EXTENDS Lib.ST_Base :
+	STRUCT
+		x : INT;
+	END_STRUCT
+END_TYPE
+
+TYPE INTERNAL ST_Hidden EXTENDS ST_Base :
+	STRUCT
+		x : INT;
+	END_STRUCT
+END_TYPE
