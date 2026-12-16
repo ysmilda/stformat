@@ -5,26 +5,22 @@
 
 An opiniated formatter for IEC 61131-3 Structured Text (ST) and TwinCAT XML project files.
 
-It follows the following rules:
+There is nothing to configure. These are the choices it makes for you:
 
-- Keywords (`IF`, `AND`, `VAR`, ...) are uppercased; identifiers keep their original case.
-- Indentation is a tab per block level.
-- Lines are wrapped at 120 columns (a tab counts as four). A line that is too long breaks open its last bracketed list (call arguments, array or enum values), one item per line; if that does not help, its expression breaks before each operator of the lowest precedence, one operand per line. Lines produced this way are wrapped again by the same rules. An IF/ELSIF/WHILE condition joined by `AND`/`OR`/`XOR` is laid out one operand per line, with `THEN`/`DO` on a line of its own.
-- An enum's value list is always broken open, one value per line, and so is any bracketed list that holds a comment: the bracket ends its line, each item gets a line of its own and the closing bracket goes on its own line.
-- Line breaks you write are kept where a break is allowed: a break after `(` or `[`, around a comma or before the closing bracket keeps that list broken open, and a break before or after an operator keeps that chain broken. Any other line break inside a statement is removed.
-- One blank line you write between two lines is kept, to separate parts of a block; several in a row become one. A blank line right after a block opener or an opening bracket, or right before a block closer or a closing bracket, is removed.
-- A closed block (`END_IF`, `END_VAR`, ...) is followed by a blank line, unless another closer, `ELSE`, `ELSIF` or `UNTIL` comes next. A `;` written after the closer (`END_IF;`) stays on its line.
-- Binary operators (`:=`, `+`, `<`, ...) are surrounded by spaces; a sign sticks to its operand (`-1`, `a * -b`).
-- Nothing is aligned: declarations keep one space around `:`, assignments one space around `:=`.
-- A space is put between a comment opener and a word glued to it (`//note` becomes `// note`). A line comment loses its trailing blanks. Nothing else in a comment changes: banners, `///` doc comments and commented-out code keep their exact text. A comment at the end of a line stays there, separated by one space, and does not count towards the line length.
-- Case labels are separated from each other by a blank line (the first label after `OF` starts on the next line directly).
-- The line ending of the input is kept: a CRLF file stays CRLF, an LF file stays LF. A file that mixes both is normalised to the one it uses most.
-- Formatting can be switched off with a comment directive (see below).
-- Output is idempotent: formatting an already formatted file changes nothing.
-- Formatting never changes the code itself. Before any output is used, it is checked to hold the same tokens as the input (only whitespace, keyword case and comment spacing may differ); a file that fails the check is reported and left untouched. Characters that are not ST are kept as they are, and a UTF-8 byte order mark is preserved.
-- A file that is not well formed is reported with its line and left untouched: a block that is opened and never closed (`IF` without `END_IF`), closed without being opened, or closed while a block inside it is still open, and brackets that do not match. A POU may stay open, because TwinCAT stores a POU's declaration without its `END_` keyword. Files with `stformat:off` regions are not checked.
-- Headers are kept on one line: modifiers, return types (`POINTER TO INT`, `ARRAY[0..1] OF INT`, `STRING(80)`) and `EXTENDS`/`IMPLEMENTS` lists.
-- `NAMESPACE`, `CONFIGURATION`/`RESOURCE`, property `GET`/`SET` accessors and SFC `STEP`/`INITIAL_STEP`/`TRANSITION` blocks are laid out as blocks. Their openers are common names in PLC code (a `Step` counter, a `Set` method), so they only count as openers where their `END_` keyword closes them; anywhere else they stay names.
+| Style            | Choice                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| Keywords         | Uppercase; identifiers keep their case                                                    |
+| Indentation      | One tab per block level                                                                   |
+| Line length      | 120 columns; a tab counts as four, a trailing comment does not count                      |
+| Wrapping         | One list item or operand per line, operators leading; `THEN`/`DO` on its own line         |
+| Your line breaks | Kept in bracketed lists and around operators, removed elsewhere in a statement            |
+| Enums            | Always one value per line                                                                 |
+| Blank lines      | At most one in a row; one is added after a closed block and between case labels           |
+| Alignment        | None: one space around `:`, `:=` and binary operators                                     |
+| Comments         | A space after the opener (`//note` becomes `// note`); the text itself is left alone      |
+| Line endings     | Kept as in the input; a mixed file gets the one it uses most                              |
+
+Only whitespace, keyword case and comment spacing ever change. The output is checked against the input before it is used; a file that fails that check, or has unclosed blocks or brackets, is reported and left untouched.
 
 ## Directives
 
