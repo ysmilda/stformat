@@ -139,18 +139,23 @@ namespace format
         {
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
 
+            var stages = new Stages();
+
             // Persist pending edits first so the automation model is current.
             // A document that was just saved is current already.
             if (interactive)
             {
                 TrySave(document);
+                stages.End("save");
             }
 
             string name = document?.Name ?? "PLC object";
 
             // Both parts are read and formatted before either is written:
             // with the editor open, writing one part can make TwinCAT write
-            // its editor's copy of the other part back.
+            // its editor's copy of the other part back. With the stformat
+            // server running, everything up to the delay below happens without
+            // leaving the UI thread.
             var parts = new List<PlcPart>();
             if (declaration is not null)
             {
@@ -190,7 +195,8 @@ namespace format
             {
                 await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
                 part.Original = part.Get();
-                part.Formatted = await FormatTextAsync(executable, part.Original, name, interactive);
+                stages.End("read");
+                part.Formatted = await FormatTextAsync(executable, part.Original, name, interactive, stages);
                 if (part.Formatted is null)
                 {
                     return;
@@ -203,6 +209,7 @@ namespace format
             {
                 changed |= ApplyPlcPart(name, part.Kind, part.Original, part.Formatted, part.Set);
             }
+            stages.End("write");
 
             // TwinCAT can still write a stale editor copy back after the
             // write; check once it has caught up and write again what it lost.
@@ -231,12 +238,16 @@ namespace format
 
             if (changed)
             {
+                stages.End("check");
                 TrySave(document);
+                stages.End("save");
             }
             else
             {
                 Log.Info($"No formatting changes for {name}");
             }
+
+            Log.Info($"{name} took {stages}");
         }
 
         // How often, and how long after a write, the parts of a PLC object are
@@ -464,6 +475,7 @@ namespace format
 
             ITextBuffer buffer = open.Buffer;
             string name = DisplayName(open.Moniker);
+            var stages = new Stages();
             string original = buffer.CurrentSnapshot.GetText();
 
             string formatted;
@@ -482,7 +494,7 @@ namespace format
                     Save(open);
                 }
 
-                byte[] output = await RunAsync(executable, $"-q --stdout \"{filePath}\"", null, name, interactive);
+                byte[] output = await RunAsync(executable, $"-q --stdout \"{filePath}\"", null, name, interactive, stages);
                 if (output is null)
                 {
                     return;
@@ -492,7 +504,7 @@ namespace format
             }
             else
             {
-                formatted = await FormatTextAsync(executable, original, name, interactive);
+                formatted = await FormatTextAsync(executable, original, name, interactive, stages);
                 if (formatted is null)
                 {
                     return;
@@ -512,12 +524,22 @@ namespace format
             if (formatted == original)
             {
                 Log.Info($"No formatting changes for {name}");
+                Log.Info($"{name} took {stages}");
                 return;
             }
 
             ReplaceText(buffer, open.View, original, formatted);
+            stages.End("write");
+
+            // With the stformat server this can still run inside the event of
+            // the save that started it; let that save finish first.
+            await Task.Yield();
+            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+            stages.End("UI wait");
             Save(open);
+            stages.End("save");
             Log.Info($"{name} formatted in its buffer");
+            Log.Info($"{name} took {stages}");
         }
 
         // Replaces only the part of the buffer that changed and keeps the caret
@@ -599,6 +621,7 @@ namespace format
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             VS.Events.DocumentEvents.Saved += OnDocumentSaved;
+            VS.Events.DocumentEvents.Opened += OnDocumentOpened;
             Log.Info("Document save handler subscribed");
         }
 
@@ -607,6 +630,16 @@ namespace format
         internal static bool SuppressOnSave;
 
         private static readonly ToolkitThreadHelper _toolkitThreadHelper = ToolkitThreadHelper.Create();
+
+        // Starts the stformat server with the first ST document, so sessions
+        // without one do not run it.
+        private static void OnDocumentOpened(string moniker)
+        {
+            if (IsSupported(moniker))
+            {
+                FormatServer.Start(FindExecutable());
+            }
+        }
 
         private static void OnDocumentSaved(string moniker)
         {
@@ -791,11 +824,11 @@ namespace format
             }
         }
 
-        // Formats a piece of ST text through stformat's standard input.
-        // Returns null and reports the error when stformat fails.
-        private static async Task<string> FormatTextAsync(string executable, string text, string name, bool interactive)
+        // Formats a piece of ST text. Returns null and reports the error when
+        // stformat fails.
+        private static async Task<string> FormatTextAsync(string executable, string text, string name, bool interactive, Stages stages)
         {
-            (string formatted, string error) = await TryFormatTextAsync(executable, text, name);
+            (string formatted, string error) = await TryFormatTextAsync(executable, text, name, stages);
             if (error is not null)
             {
                 await ReportAsync(name, error, interactive);
@@ -804,9 +837,11 @@ namespace format
             return formatted;
         }
 
-        // Formats a piece of ST text through stformat's standard input and
-        // returns either the result or the error. Safe to call from any thread.
-        internal static async Task<(string Text, string Error)> TryFormatTextAsync(string executable, string text, string name)
+        // Formats a piece of ST text and returns either the result or the
+        // error. Completes synchronously when the stformat server answers;
+        // otherwise stformat is started for this text. Safe to call from any
+        // thread.
+        private static async Task<(string Text, string Error)> TryFormatTextAsync(string executable, string text, string name, Stages stages)
         {
             if (string.IsNullOrEmpty(text))
             {
@@ -814,15 +849,26 @@ namespace format
             }
 
             var utf8 = new UTF8Encoding(false);
-            (byte[] output, string error) = await TryRunAsync(executable, "-q --stdin", utf8.GetBytes(text), name);
+            byte[] input = utf8.GetBytes(text);
+            bool served = FormatServer.TryFormat(executable, input, out byte[] output, out string error);
+            stages.End("server");
+            if (!served)
+            {
+                (output, error) = await TryRunAsync(executable, "-q --stdin", input, name, stages);
+            }
+            else if (error is not null)
+            {
+                Log.Error($"{name}: {error}");
+            }
+
             return output is null ? (null, error) : (utf8.GetString(output), null);
         }
 
         // Runs stformat and returns its standard output. Returns null and
         // reports the error when it cannot be run or fails.
-        private static async Task<byte[]> RunAsync(string executable, string arguments, byte[] input, string name, bool interactive)
+        private static async Task<byte[]> RunAsync(string executable, string arguments, byte[] input, string name, bool interactive, Stages stages)
         {
-            (byte[] output, string error) = await TryRunAsync(executable, arguments, input, name);
+            (byte[] output, string error) = await TryRunAsync(executable, arguments, input, name, stages);
             if (error is not null)
             {
                 await ReportAsync(name, error, interactive);
@@ -833,12 +879,23 @@ namespace format
 
         // Runs stformat and returns its standard output, or the error when it
         // cannot be run or fails. Safe to call from any thread.
-        internal static async Task<(byte[] Output, string Error)> TryRunAsync(string executable, string arguments, byte[] input, string name)
+        internal static async Task<(byte[] Output, string Error)> TryRunAsync(string executable, string arguments, byte[] input, string name, Stages stages = null)
         {
             string error;
             try
             {
-                (int exitCode, byte[] output, string stderr) = await Task.Run(() => RunProcessAsync(executable, arguments, input));
+                long elapsed = 0;
+                (int exitCode, byte[] output, string stderr) = await Task.Run(async () =>
+                {
+                    var watch = Stopwatch.StartNew();
+                    var result = await RunProcessAsync(executable, arguments, input);
+                    elapsed = watch.ElapsedMilliseconds;
+                    return result;
+                });
+
+                // What the run did not take was spent waiting for a thread
+                // pool thread before it and for the UI thread after it.
+                stages?.End("process", elapsed, "UI wait");
                 string shown = arguments.Length > 200 ? arguments.Substring(0, 200) + "..." : arguments;
                 Log.Info($"Ran stformat {shown} for {name} (exit {exitCode})");
                 if (exitCode == 0)
