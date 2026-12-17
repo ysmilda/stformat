@@ -1357,13 +1357,26 @@ func (f *printer) parseNameList() {
 	}
 }
 
-// parseTypeHeader consumes `name :` after a TYPE keyword.
+// parseTypeHeader consumes `name :` after a TYPE keyword, with an access
+// modifier before the name and an EXTENDS clause after it (TYPE INTERNAL
+// ST_Child EXTENDS ST_Base :).
 func (f *printer) parseTypeHeader() {
+	for f.peek().Type == lexer.TokenPublic || f.peek().Type == lexer.TokenInternal {
+		f.space()
+		f.attach(tokenSpelling(f.peek()))
+		f.advance()
+	}
 	name := f.peek()
 	if name.Type == lexer.TokenIdent {
 		f.space()
 		f.attach(name.Literal)
 		f.advance()
+	}
+	if ext := f.peek(); ext.Type == lexer.TokenExtends {
+		f.space()
+		f.attach(tokenSpelling(ext))
+		f.advance()
+		f.parseNameList()
 	}
 	// Consume optional colon (TYPE name : STRUCT)
 	if f.peek().Type == lexer.TokenColon {
