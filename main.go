@@ -60,7 +60,7 @@ func exitCode(err error) int {
 
 // options holds the parsed command line.
 type options struct {
-	check, diff, write, stdin, stdout, quiet bool
+	check, diff, write, stdin, serve, stdout, quiet bool
 	// exclude holds the name patterns of files and directories to skip
 	// when walking a directory.
 	exclude []string
@@ -96,6 +96,9 @@ Formats plain ST (.st, .iecst, .tcst) and the ST inside TwinCAT XML
 			if err := checkPatterns(opts.exclude); err != nil {
 				return err
 			}
+			if opts.serve {
+				return runServe(cmd.InOrStdin(), cmd.OutOrStdout())
+			}
 			if opts.stdin {
 				return runStdin(opts, cmd.InOrStdin(), cmd.OutOrStdout())
 			}
@@ -116,6 +119,7 @@ Formats plain ST (.st, .iecst, .tcst) and the ST inside TwinCAT XML
 	flags.BoolVar(&opts.diff, "diff", false, "Print a diff for files that are not formatted instead of writing them")
 	flags.BoolVarP(&opts.write, "write", "w", true, "Write formatted output back to the files")
 	flags.BoolVar(&opts.stdin, "stdin", false, "Read source from stdin (ST only) and write the result to stdout")
+	flags.BoolVar(&opts.serve, "serve", false, "Format length-prefixed ST sources from stdin until it ends (for editors)")
 	flags.BoolVar(&opts.stdout, "stdout", false, "Write formatted output to stdout instead of to the files")
 	flags.BoolVarP(&opts.quiet, "quiet", "q", false, "Suppress informational output")
 	flags.StringArrayVar(&opts.exclude, "exclude", nil, "Skip files and directories whose name matches `pattern` while walking a directory (repeatable, e.g. --exclude '*_old.st')")

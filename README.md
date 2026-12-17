@@ -121,7 +121,13 @@ undo history, and undoing there can leave the editor showing text that no
 longer matches the object. Format Solution cannot be undone either. Use source
 control to revert formatting.
 
-Problems are logged to `%LOCALAPPDATA%\StFormat\stformat.log`.
+The extension keeps one `stformat --serve` process running per Visual Studio
+window from the moment an ST document is opened, so a save does not have to
+start a process. When it is not available, stformat is started for each save
+instead.
+
+Problems are logged to `%LOCALAPPDATA%\StFormat\stformat.log`, with the time
+each stage of formatting a document took.
 
 ## Usage
 
@@ -139,6 +145,7 @@ stformat --stdin < file.st  # read ST from stdin
 | `--exclude`     |         | Skip files and directories whose name matches this pattern while walking a directory; repeatable (`--exclude '*_old.st' --exclude Generated`) |
 | `-w`, `--write` | `true`  | Write formatted output back to the files; `--write=false` prints every file instead |
 | `--stdin`       | `false` | Read ST from stdin and write the result to stdout |
+| `--serve`       | `false` | Format ST sources from stdin until it ends, for editors; the protocol is described in `serve.go` |
 | `--stdout`      | `false` | Print every file, formatted or not, instead of writing it |
 | `-q`, `--quiet` | `false` | Suppress informational output                |
 | `-v`, `--version` | `false` | Print version, commit and build date       |

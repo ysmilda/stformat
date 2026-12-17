@@ -48,7 +48,9 @@
   <ItemGroup>
     <Compile Include="Commands\Format.cs" />
     <Compile Include="Commands\FormatSolution.cs" />
+    <Compile Include="FormatServer.cs" />
     <Compile Include="Log.cs" />
+    <Compile Include="Stages.cs" />
     <Compile Include="TextViewTracker.cs" />
     <Compile Include="Options\General.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
